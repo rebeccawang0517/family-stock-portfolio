@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -43,16 +44,38 @@ def _to_number(s):
         return None
 
 
+_SUMMARY_RE = re.compile(r'^\s*([0-9]{4,6}[A-Z]?)\s*\((.+?)\)\s*$')
+
+
+def _norm_name(s: str) -> str:
+    return re.sub(r'\s+', '', str(s or ''))
+
+
+def _summary_ticker_map(raw_pages: list[dict]) -> dict:
+    """PDF 第二張彙總表「股票名稱」欄格式為 '8299 (群 聯)'，用來補查不到的代號。"""
+    m = {}
+    for page in raw_pages:
+        for table in page.get('tables', []):
+            for row in table:
+                if not row or not row[0]:
+                    continue
+                hit = _SUMMARY_RE.match(str(row[0]).replace('\n', ''))
+                if hit:
+                    m[_norm_name(hit.group(2))] = hit.group(1)
+    return m
+
+
 def normalize_trades(raw_pages: list[dict], trade_date: str) -> list[dict]:
     trades: list[dict] = []
+    summary_map = _summary_ticker_map(raw_pages)
     for page in raw_pages:
         for table in page.get('tables', []):
             for row in table:
                 if not row or not row[0]:
                     continue
                 first = str(row[0]).strip()
-                if first in ('類別',) or first.startswith('小計'):
-                    continue
+                if first in ('類別', '股票名稱') or first.startswith('小計') or _SUMMARY_RE.match(first):
+                    continue  # 表頭 / 小計 / 第二張彙總表（代號已另外收集）
                 side = SIDE_MAP.get(first)
                 if side is None:
                     # 非現股交易（融資/融券等）暫時略過
@@ -60,7 +83,7 @@ def normalize_trades(raw_pages: list[dict], trade_date: str) -> list[dict]:
                     continue
 
                 pdf_name = str(row[1] or '').replace('\n', '').strip()
-                ticker = twl.resolve_ticker(pdf_name)
+                ticker = summary_map.get(_norm_name(pdf_name)) or twl.resolve_ticker(pdf_name)
                 if not ticker:
                     print(f"[warn] 找不到代號 for '{pdf_name}'", file=sys.stderr)
                     ticker = pdf_name  # fallback
